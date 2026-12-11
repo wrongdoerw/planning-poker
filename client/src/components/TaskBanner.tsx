@@ -1,25 +1,30 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { Check, Pencil, X } from 'lucide-react';
+import { Check, Pencil, Pin, X } from 'lucide-react';
 import { LIMITS } from '../../../shared/protocol';
 
 interface TaskBannerProps {
   roundNumber: number;
   taskTitle: string;
+  keepTaskOnReset: boolean;
   isHost: boolean;
   disabled: boolean;
   onUpdateTask: (nextTitle: string) => Promise<unknown>;
+  onToggleKeepTask: (enabled: boolean) => Promise<unknown>;
 }
 
 export function TaskBanner({
   roundNumber,
   taskTitle,
+  keepTaskOnReset,
   isHost,
   disabled,
   onUpdateTask,
+  onToggleKeepTask,
 }: TaskBannerProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState(taskTitle);
   const [isSaving, setIsSaving] = useState(false);
+  const [isTogglingKeep, setIsTogglingKeep] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -73,6 +78,15 @@ export function TaskBanner({
     setIsEditing(false);
   };
 
+  const handleToggleKeepTask = async () => {
+    if (!isHost || disabled || isTogglingKeep) {
+      return;
+    }
+    setIsTogglingKeep(true);
+    await onToggleKeepTask(!keepTaskOnReset);
+    setIsTogglingKeep(false);
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -102,7 +116,7 @@ export function TaskBanner({
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={handleKeyDown}
                 maxLength={LIMITS.TASK_TITLE_MAX}
-                placeholder={`Например, PROJ-142: Авторизация через OAuth`}
+                placeholder="Например, PROJ-142: Авторизация через OAuth"
                 className="block w-full rounded-lg border border-[#4F46E5] bg-white px-3 py-2 pr-14 text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/20"
               />
               <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-[#94A3B8]">
@@ -196,6 +210,48 @@ export function TaskBanner({
               Нажмите «Указать задачу», чтобы добавить название тикета для этого раунда.
             </p>
           )}
+        </div>
+      )}
+
+      {isHost && (
+        <div className="mt-3.5 flex items-center justify-between gap-3 border-t border-[#E2E8F0] pt-3">
+          <div
+            onClick={() => {
+              if (!disabled && !isTogglingKeep) {
+                void handleToggleKeepTask();
+              }
+            }}
+            className="flex cursor-pointer items-center gap-1.5 text-xs text-[#475569] select-none"
+          >
+            <Pin
+              className={`h-3.5 w-3.5 shrink-0 ${
+                keepTaskOnReset ? 'text-[#4F46E5]' : 'text-[#94A3B8]'
+              }`}
+            />
+            <span>Сохранять задачу в новых раундах</span>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={keepTaskOnReset}
+            aria-label="Сохранять задачу в новых раундах"
+            disabled={disabled || isTogglingKeep}
+            onClick={() => {
+              void handleToggleKeepTask();
+            }}
+            className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/25 disabled:cursor-not-allowed disabled:opacity-50 ${
+              keepTaskOnReset
+                ? 'border-[#4F46E5] bg-[#4F46E5]'
+                : 'border-[#CBD5E1] bg-slate-200'
+            }`}
+          >
+            <span
+              className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                keepTaskOnReset ? 'translate-x-4' : 'translate-x-0.5'
+              }`}
+            />
+          </button>
         </div>
       )}
     </section>

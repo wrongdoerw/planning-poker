@@ -35,6 +35,7 @@ export const LIMITS = {
   SOCKET_EVENTS_WINDOW_MS: 2_000,
   ROOM_CREATES_MAX: 3,
   ROOM_CREATES_WINDOW_MS: 60_000,
+  MAX_ROUND_HISTORY: 50,
 } as const;
 
 export type ErrorCode =
@@ -67,6 +68,7 @@ export interface PublicParticipant {
   role: UserRole;
   isHost: boolean;
   isOnline: boolean;
+  isBot?: boolean;
   hasVoted: boolean;
   /**
    * SECURITY INVARIANT:
@@ -84,16 +86,36 @@ export interface RoomStats {
   numericVoteCount: number;
 }
 
+export interface RoundHistoryVote {
+  nickname: string;
+  vote: CardValue;
+}
+
+export interface RoundHistoryEntry {
+  roundNumber: number;
+  taskTitle: string;
+  average: number | null;
+  min: number | null;
+  max: number | null;
+  isConsensus: boolean;
+  revealedAt: string;
+  votes: RoundHistoryVote[];
+}
+
 export interface PublicRoomState {
   code: string;
   status: RoomStatus;
   roundNumber: number;
   taskTitle: string;
+  autoReveal: boolean;
+  keepTaskOnReset: boolean;
   /** Public participant ID of the current host. */
   hostId: string;
   participants: PublicParticipant[];
   /** Populated ONLY when status === 'revealed'. */
   stats: RoomStats | null;
+  /** Frozen snapshots of completed rounds (capped at LIMITS.MAX_ROUND_HISTORY). */
+  roundHistory: RoundHistoryEntry[];
 }
 
 /**
@@ -154,6 +176,24 @@ export interface ToggleRoleInput {
   role: UserRole;
 }
 
+export interface ToggleAutoRevealInput {
+  roomCode: string;
+  sessionId: string;
+  enabled: boolean;
+}
+
+export interface ToggleBotsInput {
+  roomCode: string;
+  sessionId: string;
+  enabled: boolean;
+}
+
+export interface ToggleKeepTaskInput {
+  roomCode: string;
+  sessionId: string;
+  enabled: boolean;
+}
+
 export interface ClientToServerEvents {
   'health:ping': (callback: (res: ActionResult<HealthPongPayload>) => void) => void;
   'room:create': (
@@ -186,6 +226,18 @@ export interface ClientToServerEvents {
   ) => void;
   'room:toggle_role': (
     payload: ToggleRoleInput,
+    callback: (res: ActionResult) => void,
+  ) => void;
+  'room:toggle_auto_reveal': (
+    payload: ToggleAutoRevealInput,
+    callback: (res: ActionResult) => void,
+  ) => void;
+  'room:toggle_bots': (
+    payload: ToggleBotsInput,
+    callback: (res: ActionResult) => void,
+  ) => void;
+  'room:toggle_keep_task': (
+    payload: ToggleKeepTaskInput,
     callback: (res: ActionResult) => void,
   ) => void;
 }

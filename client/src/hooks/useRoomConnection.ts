@@ -607,6 +607,132 @@ export function useRoomConnection({
     [notify, sessionId],
   );
 
+  const toggleAutoReveal = useCallback(
+    (enabled: boolean): Promise<ActionResult> => {
+      return new Promise((resolve) => {
+        const active = roomStateRef.current;
+        if (!active || !socket.connected) {
+          const error: ApiError = {
+            code: 'INTERNAL_ERROR',
+            message: 'Нет соединения с сервером.',
+          };
+          notify('warning', error.message);
+          resolve({ ok: false, error });
+          return;
+        }
+
+        socket.timeout(EMIT_TIMEOUT_MS).emit(
+          'room:toggle_auto_reveal',
+          {
+            roomCode: active.room.code,
+            sessionId,
+            enabled,
+          },
+          (err, response) => {
+            if (err) {
+              const timeoutError: ApiError = {
+                code: 'INTERNAL_ERROR',
+                message: 'Не удалось изменить авто-вскрытие. Попробуйте ещё раз.',
+              };
+              notify('error', timeoutError.message);
+              resolve({ ok: false, error: timeoutError });
+              return;
+            }
+            if (!response.ok) {
+              notify(toastVariantForError(response.error), response.error.message);
+            }
+            resolve(response);
+          },
+        );
+      });
+    },
+    [notify, sessionId],
+  );
+
+  const toggleBots = useCallback(
+    (enabled: boolean): Promise<ActionResult> => {
+      return new Promise((resolve) => {
+        const active = roomStateRef.current;
+        if (!active || !socket.connected) {
+          const error: ApiError = {
+            code: 'INTERNAL_ERROR',
+            message: 'Нет соединения с сервером.',
+          };
+          notify('warning', error.message);
+          resolve({ ok: false, error });
+          return;
+        }
+
+        socket.timeout(EMIT_TIMEOUT_MS).emit(
+          'room:toggle_bots',
+          {
+            roomCode: active.room.code,
+            sessionId,
+            enabled,
+          },
+          (err, response) => {
+            if (err) {
+              const timeoutError: ApiError = {
+                code: 'INTERNAL_ERROR',
+                message: 'Не удалось переключить демо-ботов. Попробуйте ещё раз.',
+              };
+              notify('error', timeoutError.message);
+              resolve({ ok: false, error: timeoutError });
+              return;
+            }
+            if (!response.ok) {
+              notify(toastVariantForError(response.error), response.error.message);
+            }
+            resolve(response);
+          },
+        );
+      });
+    },
+    [notify, sessionId],
+  );
+
+  const toggleKeepTask = useCallback(
+    (enabled: boolean): Promise<ActionResult> => {
+      return new Promise((resolve) => {
+        const active = roomStateRef.current;
+        if (!active || !socket.connected) {
+          const error: ApiError = {
+            code: 'INTERNAL_ERROR',
+            message: 'Нет соединения с сервером.',
+          };
+          notify('warning', error.message);
+          resolve({ ok: false, error });
+          return;
+        }
+
+        socket.timeout(EMIT_TIMEOUT_MS).emit(
+          'room:toggle_keep_task',
+          {
+            roomCode: active.room.code,
+            sessionId,
+            enabled,
+          },
+          (err, response) => {
+            if (err) {
+              const timeoutError: ApiError = {
+                code: 'INTERNAL_ERROR',
+                message: 'Не удалось обновить настройку задачи. Попробуйте ещё раз.',
+              };
+              notify('error', timeoutError.message);
+              resolve({ ok: false, error: timeoutError });
+              return;
+            }
+            if (!response.ok) {
+              notify(toastVariantForError(response.error), response.error.message);
+            }
+            resolve(response);
+          },
+        );
+      });
+    },
+    [notify, sessionId],
+  );
+
   return {
     sessionId,
     profile,
@@ -626,5 +752,8 @@ export function useRoomConnection({
     resetRound,
     updateTask,
     toggleRole,
+    toggleAutoReveal,
+    toggleBots,
+    toggleKeepTask,
   };
 }

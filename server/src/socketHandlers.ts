@@ -11,6 +11,9 @@ import {
   createRoomSchema,
   joinRoomSchema,
   roomActionSchema,
+  toggleAutoRevealSchema,
+  toggleBotsSchema,
+  toggleKeepTaskSchema,
   toggleRoleSchema,
   updateTaskSchema,
   validatePayload,
@@ -30,6 +33,9 @@ const KNOWN_CLIENT_EVENTS = new Set<string>([
   'room:reset',
   'room:update_task',
   'room:toggle_role',
+  'room:toggle_auto_reveal',
+  'room:toggle_bots',
+  'room:toggle_keep_task',
 ]);
 
 const RATE_LIMIT_EVENT_ERROR: ApiError = {
@@ -320,6 +326,75 @@ export function registerSocketHandlers(
       }
 
       const result = roomManager.toggleRole(socket.id, validation.data);
+      if (!result.ok) {
+        respond(socket, callback, result);
+        return;
+      }
+
+      respond(socket, callback, { ok: true, data: undefined });
+      if (result.data.changed) {
+        broadcaster.broadcastRoomState(validation.data.roomCode);
+      }
+    });
+
+    socket.on('room:toggle_auto_reveal', (rawPayload, callback) => {
+      if (!checkEventRate(callback)) {
+        return;
+      }
+
+      const validation = validatePayload(toggleAutoRevealSchema, rawPayload);
+      if (!validation.ok) {
+        respond(socket, callback, validation);
+        return;
+      }
+
+      const result = roomManager.toggleAutoReveal(socket.id, validation.data);
+      if (!result.ok) {
+        respond(socket, callback, result);
+        return;
+      }
+
+      respond(socket, callback, { ok: true, data: undefined });
+      if (result.data.changed) {
+        broadcaster.broadcastRoomState(validation.data.roomCode);
+      }
+    });
+
+    socket.on('room:toggle_bots', (rawPayload, callback) => {
+      if (!checkEventRate(callback)) {
+        return;
+      }
+
+      const validation = validatePayload(toggleBotsSchema, rawPayload);
+      if (!validation.ok) {
+        respond(socket, callback, validation);
+        return;
+      }
+
+      const result = roomManager.toggleBots(socket.id, validation.data);
+      if (!result.ok) {
+        respond(socket, callback, result);
+        return;
+      }
+
+      respond(socket, callback, { ok: true, data: undefined });
+      if (result.data.changed) {
+        broadcaster.broadcastRoomState(validation.data.roomCode);
+      }
+    });
+
+    socket.on('room:toggle_keep_task', (rawPayload, callback) => {
+      if (!checkEventRate(callback)) {
+        return;
+      }
+
+      const validation = validatePayload(toggleKeepTaskSchema, rawPayload);
+      if (!validation.ok) {
+        respond(socket, callback, validation);
+        return;
+      }
+
+      const result = roomManager.toggleKeepTask(socket.id, validation.data);
       if (!result.ok) {
         respond(socket, callback, result);
         return;

@@ -118,12 +118,42 @@ export const toggleRoleSchema = z.object({
   role: roleSchema,
 });
 
+export const toggleAutoRevealSchema = z.object({
+  roomCode: roomCodeSchema,
+  sessionId: sessionIdSchema,
+  enabled: z.boolean({
+    required_error: 'Укажите состояние авто-вскрытия.',
+    invalid_type_error: 'Состояние авто-вскрытия должно быть логическим значением.',
+  }),
+});
+
+export const toggleBotsSchema = z.object({
+  roomCode: roomCodeSchema,
+  sessionId: sessionIdSchema,
+  enabled: z.boolean({
+    required_error: 'Укажите состояние демо-ботов.',
+    invalid_type_error: 'Состояние демо-ботов должно быть логическим значением.',
+  }),
+});
+
+export const toggleKeepTaskSchema = z.object({
+  roomCode: roomCodeSchema,
+  sessionId: sessionIdSchema,
+  enabled: z.boolean({
+    required_error: 'Укажите настройку сохранения задачи.',
+    invalid_type_error: 'Настройка сохранения задачи должна быть логическим значением.',
+  }),
+});
+
 export type ValidatedCreateRoom = z.infer<typeof createRoomSchema>;
 export type ValidatedJoinRoom = z.infer<typeof joinRoomSchema>;
 export type ValidatedRoomAction = z.infer<typeof roomActionSchema>;
 export type ValidatedVote = z.infer<typeof voteSchema>;
 export type ValidatedUpdateTask = z.infer<typeof updateTaskSchema>;
 export type ValidatedToggleRole = z.infer<typeof toggleRoleSchema>;
+export type ValidatedToggleAutoReveal = z.infer<typeof toggleAutoRevealSchema>;
+export type ValidatedToggleBots = z.infer<typeof toggleBotsSchema>;
+export type ValidatedToggleKeepTask = z.infer<typeof toggleKeepTaskSchema>;
 
 export type ValidationResult<T> =
   | { ok: true; data: T }

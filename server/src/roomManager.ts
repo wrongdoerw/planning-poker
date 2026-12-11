@@ -9,11 +9,18 @@ import {
   type RoomStatePayload,
   type RoomStats,
   type RoomStatus,
+  type RoundHistoryEntry,
+  type RoundHistoryVote,
   type UserRole,
 } from '../../shared/protocol';
 
 /** Unambiguous uppercase alphanumeric alphabet (excludes 0/O, 1/I/L). */
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+const DEMO_BOT_NAMES = ['Алекс (Бот)', 'Мария (Бот)', 'Дмитрий (Бот)'] as const;
+const BOT_PLAUSIBLE_CARDS: readonly CardValue[] = ['2', '3', '5', '8', '13'];
+const DEFAULT_BOT_VOTE_MIN_DELAY_MS = 1_200;
+const DEFAULT_BOT_VOTE_MAX_DELAY_MS = 3_500;
 
 interface InternalParticipant {
   /** Public ID broadcast to room members (safe to expose). */
@@ -25,8 +32,10 @@ interface InternalParticipant {
   vote: CardValue | null;
   socketId: string | null;
   isOnline: boolean;
+  isBot: boolean;
   joinedAt: number;
   disconnectTimer: NodeJS.Timeout | null;
+  botVoteTimer: NodeJS.Timeout | null;
 }
 
 interface InternalRoom {
@@ -34,8 +43,11 @@ interface InternalRoom {
   status: RoomStatus;
   roundNumber: number;
   taskTitle: string;
+  autoReveal: boolean;
+  keepTaskOnReset: boolean;
   hostSessionId: string | null;
   participants: Map<string, InternalParticipant>;
+  roundHistory: RoundHistoryEntry[];
   emptyCleanupTimer: NodeJS.Timeout | null;
 }
 
@@ -61,6 +73,9 @@ export interface RoomManagerOptions {
   emptyRoomTtlMs?: number;
   maxRooms?: number;
   maxParticipantsPerRoom?: number;
+  maxRoundHistory?: number;
+  botVoteMinDelayMs?: number;
+  botVoteMaxDelayMs?: number;
   events?: RoomManagerEvents;
 }
 
@@ -77,7 +92,7 @@ export interface MutationOutcome {
 /**
  * Pure in-memory room state engine with zero dependency on Socket.IO or Express.
  * Enforces zero vote leakage, socket-to-session ownership, grace-period reconnects,
- * automatic host transfer, and empty-room garbage collection.
+ * automatic host transfer, round history snapshots, demo bots, and empty-room GC.
  */
 export class RoomManager {
   private readonly rooms = new Map<string, InternalRoom>();
@@ -86,6 +101,9 @@ export class RoomManager {
   private readonly emptyRoomTtlMs: number;
   private readonly maxRooms: number;
   private readonly maxParticipantsPerRoom: number;
+  private readonly maxRoundHistory: number;
+  private readonly botVoteMinDelayMs: number;
+  private readonly botVoteMaxDelayMs: number;
   private readonly events: RoomManagerEvents;
   private joinSequence = 0;
 
@@ -95,6 +113,13 @@ export class RoomManager {
     this.maxRooms = options.maxRooms ?? LIMITS.MAX_ACTIVE_ROOMS;
     this.maxParticipantsPerRoom =
       options.maxParticipantsPerRoom ?? LIMITS.MAX_PARTICIPANTS_PER_ROOM;
+    this.maxRoundHistory = options.maxRoundHistory ?? LIMITS.MAX_ROUND_HISTORY;
+    this.botVoteMinDelayMs =
+      options.botVoteMinDelayMs ?? DEFAULT_BOT_VOTE_MIN_DELAY_MS;
+    this.botVoteMaxDelayMs = Math.max(
+      this.botVoteMinDelayMs,
+      options.botVoteMaxDelayMs ?? DEFAULT_BOT_VOTE_MAX_DELAY_MS,
+    );
     this.events = options.events ?? {};
   }
 
@@ -134,8 +159,10 @@ export class RoomManager {
       vote: null,
       socketId,
       isOnline: true,
+      isBot: false,
       joinedAt: ++this.joinSequence,
       disconnectTimer: null,
+      botVoteTimer: null,
     };
 
     const room: InternalRoom = {
@@ -143,8 +170,11 @@ export class RoomManager {
       status: 'voting',
       roundNumber: 1,
       taskTitle: '',
+      autoReveal: false,
+      keepTaskOnReset: false,
       hostSessionId: participant.sessionId,
       participants: new Map([[participant.sessionId, participant]]),
+      roundHistory: [],
       emptyCleanupTimer: null,
     };
 
@@ -189,7 +219,7 @@ export class RoomManager {
     this.cancelEmptyCleanup(room);
 
     const existingParticipant = room.participants.get(input.sessionId);
-    if (existingParticipant) {
+    if (existingParticipant && !existingParticipant.isBot) {
       // Seamless reconnect (e.g. F5 refresh or brief network drop)
       if (existingParticipant.disconnectTimer) {
         clearTimeout(existingParticipant.disconnectTimer);
@@ -226,7 +256,8 @@ export class RoomManager {
       };
     }
 
-    if (room.participants.size >= this.maxParticipantsPerRoom) {
+    // Bots do not count against MAX_PARTICIPANTS_PER_ROOM for real human participants.
+    if (this.getHumanParticipantCount(room) >= this.maxParticipantsPerRoom) {
       return {
         ok: false,
         error: {
@@ -244,8 +275,10 @@ export class RoomManager {
       vote: null,
       socketId,
       isOnline: true,
+      isBot: false,
       joinedAt: ++this.joinSequence,
       disconnectTimer: null,
+      botVoteTimer: null,
     };
 
     room.participants.set(participant.sessionId, participant);
@@ -307,7 +340,7 @@ export class RoomManager {
     }
 
     const participant = room.participants.get(binding.sessionId);
-    if (!participant) {
+    if (!participant || participant.isBot) {
       return null;
     }
 
@@ -383,6 +416,9 @@ export class RoomManager {
     }
 
     participant.vote = input.card;
+    if (input.card !== null) {
+      this.maybeAutoReveal(room);
+    }
     return { ok: true, data: { changed: true } };
   }
 
@@ -412,7 +448,7 @@ export class RoomManager {
       };
     }
 
-    room.status = 'revealed';
+    this.transitionToRevealed(room);
     return { ok: true, data: { changed: true } };
   }
 
@@ -431,17 +467,25 @@ export class RoomManager {
     if (
       room.status === 'voting' &&
       !this.hasAnyVote(room) &&
-      room.taskTitle === ''
+      (room.keepTaskOnReset || room.taskTitle === '')
     ) {
       return { ok: true, data: { changed: false } };
     }
 
+    this.clearBotVoteTimers(room);
+
     room.status = 'voting';
     room.roundNumber += 1;
-    room.taskTitle = '';
+    if (!room.keepTaskOnReset) {
+      room.taskTitle = '';
+    }
 
     for (const participant of room.participants.values()) {
       participant.vote = null;
+    }
+
+    if (this.hasActiveBots(room)) {
+      this.scheduleBotVotes(room);
     }
 
     return { ok: true, data: { changed: true } };
@@ -474,7 +518,7 @@ export class RoomManager {
       return auth;
     }
 
-    const { participant } = auth.data;
+    const { room, participant } = auth.data;
     if (participant.role === input.role) {
       return { ok: true, data: { changed: false } };
     }
@@ -482,6 +526,94 @@ export class RoomManager {
     participant.role = input.role;
     if (input.role === 'spectator') {
       participant.vote = null;
+    }
+
+    this.maybeAutoReveal(room);
+    return { ok: true, data: { changed: true } };
+  }
+
+  toggleAutoReveal(
+    socketId: string,
+    input: { roomCode: string; sessionId: string; enabled: boolean },
+  ): ActionResult<MutationOutcome> {
+    const auth = this.authorizeHost(socketId, input.roomCode, input.sessionId);
+    if (!auth.ok) {
+      return auth;
+    }
+
+    const { room } = auth.data;
+    if (room.autoReveal === input.enabled) {
+      const revealed = input.enabled ? this.maybeAutoReveal(room) : false;
+      return { ok: true, data: { changed: revealed } };
+    }
+
+    room.autoReveal = input.enabled;
+    if (input.enabled) {
+      this.maybeAutoReveal(room);
+    }
+
+    return { ok: true, data: { changed: true } };
+  }
+
+  toggleKeepTask(
+    socketId: string,
+    input: { roomCode: string; sessionId: string; enabled: boolean },
+  ): ActionResult<MutationOutcome> {
+    const auth = this.authorizeHost(socketId, input.roomCode, input.sessionId);
+    if (!auth.ok) {
+      return auth;
+    }
+
+    const { room } = auth.data;
+    if (room.keepTaskOnReset === input.enabled) {
+      return { ok: true, data: { changed: false } };
+    }
+
+    room.keepTaskOnReset = input.enabled;
+    return { ok: true, data: { changed: true } };
+  }
+
+  toggleBots(
+    socketId: string,
+    input: { roomCode: string; sessionId: string; enabled: boolean },
+  ): ActionResult<MutationOutcome> {
+    const auth = this.authorizeHost(socketId, input.roomCode, input.sessionId);
+    if (!auth.ok) {
+      return auth;
+    }
+
+    const { room } = auth.data;
+    const currentlyHasBots = this.hasActiveBots(room);
+
+    if (input.enabled === currentlyHasBots) {
+      return { ok: true, data: { changed: false } };
+    }
+
+    if (input.enabled) {
+      for (const botName of DEMO_BOT_NAMES) {
+        const botSessionId = `bot:${room.code}:${crypto.randomUUID()}`;
+        const botParticipant: InternalParticipant = {
+          id: crypto.randomUUID(),
+          sessionId: botSessionId,
+          nickname: botName,
+          role: 'player',
+          vote: null,
+          socketId: null,
+          isOnline: true,
+          isBot: true,
+          joinedAt: ++this.joinSequence,
+          disconnectTimer: null,
+          botVoteTimer: null,
+        };
+        room.participants.set(botSessionId, botParticipant);
+      }
+
+      if (room.status === 'voting') {
+        this.scheduleBotVotes(room);
+      }
+    } else {
+      this.removeBotsFromRoom(room);
+      this.maybeAutoReveal(room);
     }
 
     return { ok: true, data: { changed: true } };
@@ -513,7 +645,7 @@ export class RoomManager {
     const targets: BroadcastTarget[] = [];
 
     for (const participant of room.participants.values()) {
-      if (!participant.isOnline || !participant.socketId) {
+      if (participant.isBot || !participant.isOnline || !participant.socketId) {
         continue;
       }
 
@@ -538,7 +670,7 @@ export class RoomManager {
 
     const socketIds: string[] = [];
     for (const participant of room.participants.values()) {
-      if (participant.isOnline && participant.socketId) {
+      if (!participant.isBot && participant.isOnline && participant.socketId) {
         socketIds.push(participant.socketId);
       }
     }
@@ -559,6 +691,7 @@ export class RoomManager {
   destroy(): void {
     for (const room of this.rooms.values()) {
       this.cancelEmptyCleanup(room);
+      this.clearBotVoteTimers(room);
       for (const participant of room.participants.values()) {
         if (participant.disconnectTimer) {
           clearTimeout(participant.disconnectTimer);
@@ -598,7 +731,7 @@ export class RoomManager {
     }
 
     const participant = room.participants.get(sessionId);
-    if (!participant) {
+    if (!participant || participant.isBot) {
       return {
         ok: false,
         error: {
@@ -673,6 +806,11 @@ export class RoomManager {
       participant.disconnectTimer = null;
     }
 
+    if (participant.botVoteTimer) {
+      clearTimeout(participant.botVoteTimer);
+      participant.botVoteTimer = null;
+    }
+
     if (participant.socketId) {
       const bound = this.socketIndex.get(participant.socketId);
       if (bound?.roomCode === roomCode && bound.sessionId === sessionId) {
@@ -683,10 +821,16 @@ export class RoomManager {
     room.participants.delete(sessionId);
 
     let hostTransfer: HostTransferEvent | undefined;
+    const remainingHumans = this.getHumanParticipantCount(room);
 
-    if (room.participants.size === 0) {
+    if (remainingHumans === 0) {
+      // Immediately purge bots, timers, and the room itself once 0 humans remain.
+      this.removeBotsFromRoom(room);
+      this.cancelEmptyCleanup(room);
       room.hostSessionId = null;
-      this.scheduleEmptyCleanup(room);
+      this.rooms.delete(room.code);
+      this.events.onRoomDeleted?.(room.code);
+      return { changed: true };
     } else if (room.hostSessionId === sessionId) {
       const nextHost = this.selectNextHost(room);
       if (nextHost) {
@@ -701,24 +845,31 @@ export class RoomManager {
       }
     }
 
+    if (remainingHumans > 0) {
+      this.maybeAutoReveal(room);
+    }
+
     return { changed: true, hostTransfer };
   }
 
   private selectNextHost(room: InternalRoom): InternalParticipant | null {
-    const remaining = Array.from(room.participants.values());
-    if (remaining.length === 0) {
+    // Bots must never inherit host privileges.
+    const remainingHumans = Array.from(room.participants.values()).filter(
+      (p) => !p.isBot,
+    );
+    if (remainingHumans.length === 0) {
       return null;
     }
 
-    // Prefer online participants first, then earliest joined.
-    remaining.sort((a, b) => {
+    // Prefer online human participants first, then earliest joined.
+    remainingHumans.sort((a, b) => {
       if (a.isOnline !== b.isOnline) {
         return a.isOnline ? -1 : 1;
       }
       return a.joinedAt - b.joinedAt;
     });
 
-    return remaining[0] ?? null;
+    return remainingHumans[0] ?? null;
   }
 
   private scheduleEmptyCleanup(room: InternalRoom): void {
@@ -726,7 +877,8 @@ export class RoomManager {
     room.emptyCleanupTimer = setTimeout(() => {
       room.emptyCleanupTimer = null;
       const current = this.rooms.get(room.code);
-      if (current && current.participants.size === 0) {
+      if (current && this.getHumanParticipantCount(current) === 0) {
+        this.clearBotVoteTimers(current);
         this.rooms.delete(room.code);
         this.events.onRoomDeleted?.(room.code);
       }
@@ -740,6 +892,86 @@ export class RoomManager {
     }
   }
 
+  private getHumanParticipantCount(room: InternalRoom): number {
+    let count = 0;
+    for (const participant of room.participants.values()) {
+      if (!participant.isBot) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private hasActiveBots(room: InternalRoom): boolean {
+    for (const participant of room.participants.values()) {
+      if (participant.isBot) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private scheduleBotVotes(room: InternalRoom): void {
+    this.clearBotVoteTimers(room);
+
+    if (room.status !== 'voting') {
+      return;
+    }
+
+    for (const participant of room.participants.values()) {
+      if (!participant.isBot || participant.role !== 'player' || participant.vote !== null) {
+        continue;
+      }
+
+      const delayRange = this.botVoteMaxDelayMs - this.botVoteMinDelayMs;
+      const delayMs =
+        delayRange > 0
+          ? this.botVoteMinDelayMs + crypto.randomInt(delayRange + 1)
+          : this.botVoteMinDelayMs;
+
+      const botSessionId = participant.sessionId;
+      participant.botVoteTimer = setTimeout(() => {
+        participant.botVoteTimer = null;
+        const currentRoom = this.rooms.get(room.code);
+        if (!currentRoom || currentRoom.status !== 'voting') {
+          return;
+        }
+        const currentBot = currentRoom.participants.get(botSessionId);
+        if (!currentBot || !currentBot.isBot || currentBot.role !== 'player') {
+          return;
+        }
+
+        const randomCard =
+          BOT_PLAUSIBLE_CARDS[crypto.randomInt(BOT_PLAUSIBLE_CARDS.length)] ?? '5';
+        currentBot.vote = randomCard;
+
+        this.maybeAutoReveal(currentRoom);
+        this.events.onRoomUpdated?.(currentRoom.code);
+      }, delayMs);
+    }
+  }
+
+  private clearBotVoteTimers(room: InternalRoom): void {
+    for (const participant of room.participants.values()) {
+      if (participant.botVoteTimer) {
+        clearTimeout(participant.botVoteTimer);
+        participant.botVoteTimer = null;
+      }
+    }
+  }
+
+  private removeBotsFromRoom(room: InternalRoom): void {
+    for (const [sessionId, participant] of room.participants.entries()) {
+      if (participant.isBot) {
+        if (participant.botVoteTimer) {
+          clearTimeout(participant.botVoteTimer);
+          participant.botVoteTimer = null;
+        }
+        room.participants.delete(sessionId);
+      }
+    }
+  }
+
   private hasAnyVote(room: InternalRoom): boolean {
     for (const participant of room.participants.values()) {
       if (participant.role === 'player' && participant.vote !== null) {
@@ -747,6 +979,89 @@ export class RoomManager {
       }
     }
     return false;
+  }
+
+  /**
+   * Transitions room to 'revealed' when autoReveal is enabled and every active
+   * online player has cast a vote (requires at least 1 online human in the room
+   * and at least 1 active online player).
+   */
+  private maybeAutoReveal(room: InternalRoom): boolean {
+    if (!room.autoReveal || room.status !== 'voting') {
+      return false;
+    }
+
+    let hasOnlineHuman = false;
+    let onlinePlayers = 0;
+
+    for (const participant of room.participants.values()) {
+      if (!participant.isBot && participant.isOnline) {
+        hasOnlineHuman = true;
+      }
+      if (participant.role === 'player' && participant.isOnline) {
+        onlinePlayers += 1;
+        if (participant.vote === null) {
+          return false;
+        }
+      }
+    }
+
+    if (!hasOnlineHuman || onlinePlayers === 0) {
+      return false;
+    }
+
+    this.transitionToRevealed(room);
+    return true;
+  }
+
+  /**
+   * Central transition from 'voting' -> 'revealed':
+   * stops any pending bot timers and records a frozen snapshot in roundHistory.
+   */
+  private transitionToRevealed(room: InternalRoom): void {
+    this.clearBotVoteTimers(room);
+    if (room.status === 'revealed') {
+      return;
+    }
+    room.status = 'revealed';
+    this.recordRoundSnapshot(room);
+  }
+
+  private recordRoundSnapshot(room: InternalRoom): void {
+    if (room.roundHistory.some((entry) => entry.roundNumber === room.roundNumber)) {
+      return;
+    }
+
+    const stats = this.calculateStats(room);
+    const sorted = Array.from(room.participants.values()).sort(
+      (a, b) => a.joinedAt - b.joinedAt,
+    );
+
+    const votes: RoundHistoryVote[] = [];
+    for (const participant of sorted) {
+      if (participant.role === 'player' && participant.vote !== null) {
+        votes.push({
+          nickname: participant.nickname,
+          vote: participant.vote,
+        });
+      }
+    }
+
+    const snapshot: RoundHistoryEntry = {
+      roundNumber: room.roundNumber,
+      taskTitle: room.taskTitle,
+      average: stats.average,
+      min: stats.min,
+      max: stats.max,
+      isConsensus: stats.isConsensus,
+      revealedAt: new Date().toISOString(),
+      votes,
+    };
+
+    room.roundHistory.push(snapshot);
+    if (room.roundHistory.length > this.maxRoundHistory) {
+      room.roundHistory.splice(0, room.roundHistory.length - this.maxRoundHistory);
+    }
   }
 
   private buildPublicRoomState(room: InternalRoom): PublicRoomState {
@@ -767,6 +1082,7 @@ export class RoomManager {
         role: p.role,
         isHost: p.sessionId === room.hostSessionId,
         isOnline: p.isOnline,
+        ...(p.isBot ? { isBot: true } : {}),
         hasVoted: isPlayer && p.vote !== null,
         // SECURITY INVARIANT: never expose vote values while status === 'voting'.
         vote: isVoting ? null : isPlayer ? p.vote : null,
@@ -778,9 +1094,12 @@ export class RoomManager {
       status: room.status,
       roundNumber: room.roundNumber,
       taskTitle: room.taskTitle,
+      autoReveal: room.autoReveal,
+      keepTaskOnReset: room.keepTaskOnReset,
       hostId: hostParticipant?.id ?? '',
       participants,
       stats: isVoting ? null : this.calculateStats(room),
+      roundHistory: [...room.roundHistory],
     };
   }
 

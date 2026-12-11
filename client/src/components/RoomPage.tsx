@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Eye, UserCheck, Users } from 'lucide-react';
+import { Bot, Eye, UserCheck, Users } from 'lucide-react';
 import type {
   CardValue,
   RoomStatePayload,
@@ -26,6 +26,9 @@ interface RoomPageProps {
   onReset: () => Promise<unknown>;
   onUpdateTask: (taskTitle: string) => Promise<unknown>;
   onToggleRole: (nextRole: UserRole) => Promise<unknown>;
+  onToggleAutoReveal: (enabled: boolean) => Promise<unknown>;
+  onToggleBots: (enabled: boolean) => Promise<unknown>;
+  onToggleKeepTask: (enabled: boolean) => Promise<unknown>;
 }
 
 export function RoomPage({
@@ -40,8 +43,12 @@ export function RoomPage({
   onReset,
   onUpdateTask,
   onToggleRole,
+  onToggleAutoReveal,
+  onToggleBots,
+  onToggleKeepTask,
 }: RoomPageProps) {
   const [isTogglingRole, setIsTogglingRole] = useState(false);
+  const [isSpawningSoloBots, setIsSpawningSoloBots] = useState(false);
   const { room, myParticipantId, myVote } = roomState;
 
   const me = room.participants.find((p) => p.id === myParticipantId);
@@ -51,6 +58,9 @@ export function RoomPage({
 
   const activePlayers = room.participants.filter((p) => p.role === 'player');
   const votedCount = activePlayers.filter((p) => p.hasVoted).length;
+  const hasBots = room.participants.some((p) => Boolean(p.isBot));
+  const humanCount = room.participants.filter((p) => !p.isBot).length;
+  const showSoloHostHint = isHost && humanCount === 1 && !hasBots;
 
   const handleToggleRole = async (nextRole: UserRole) => {
     if (nextRole === myRole || isTogglingRole || isOffline) {
@@ -61,10 +71,20 @@ export function RoomPage({
     setIsTogglingRole(false);
   };
 
+  const handleSpawnSoloBots = async () => {
+    if (isOffline || isSpawningSoloBots) {
+      return;
+    }
+    setIsSpawningSoloBots(true);
+    await onToggleBots(true);
+    setIsSpawningSoloBots(false);
+  };
+
   return (
     <div className="flex min-h-screen flex-col bg-[#F8FAFC] text-[#0F172A]">
       <RoomHeader
         roomCode={room.code}
+        roundHistory={room.roundHistory}
         connectionState={connectionState}
         onLeave={onLeave}
         onCopyResult={(copied) => {
@@ -77,15 +97,24 @@ export function RoomPage({
             );
           }
         }}
+        onMarkdownCopyResult={(copied) => {
+          if (copied) {
+            onToast('success', 'Итоги сессии скопированы в формате Markdown');
+          } else {
+            onToast('warning', 'Не удалось скопировать итоги в буфер обмена');
+          }
+        }}
       />
 
       <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-4 px-4 py-5 sm:gap-5 sm:px-6 sm:py-6">
         <TaskBanner
           roundNumber={room.roundNumber}
           taskTitle={room.taskTitle}
+          keepTaskOnReset={room.keepTaskOnReset}
           isHost={isHost}
           disabled={isOffline}
           onUpdateTask={onUpdateTask}
+          onToggleKeepTask={onToggleKeepTask}
         />
 
         {room.status === 'revealed' && room.stats && (
@@ -98,6 +127,9 @@ export function RoomPage({
         <HostControls
           isHost={isHost}
           roomStatus={room.status}
+          autoReveal={room.autoReveal}
+          keepTaskOnReset={room.keepTaskOnReset}
+          hasBots={hasBots}
           votedCount={votedCount}
           totalPlayers={activePlayers.length}
           hasTaskTitle={room.taskTitle.length > 0}
@@ -109,7 +141,32 @@ export function RoomPage({
           onReset={() => {
             void onReset();
           }}
+          onToggleAutoReveal={onToggleAutoReveal}
+          onToggleBots={onToggleBots}
         />
+
+        {showSoloHostHint && (
+          <div className="flex flex-col gap-3 rounded-xl border border-dashed border-[#CBD5E1] bg-white px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="text-xs leading-relaxed text-[#64748B]">
+              <strong className="font-medium text-[#0F172A]">
+                Пока вы один в комнате.
+              </strong>{' '}
+              Отправьте коллегам ссылку из шапки или запустите виртуальных
+              участников, чтобы протестировать раунд в одной вкладке.
+            </div>
+            <button
+              type="button"
+              disabled={isOffline || isSpawningSoloBots}
+              onClick={() => {
+                void handleSpawnSoloBots();
+              }}
+              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-[#4F46E5] transition-colors hover:bg-indigo-100/70 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Bot className="h-3.5 w-3.5" />
+              <span>Добавить демо-ботов</span>
+            </button>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-sm text-[#64748B]">
@@ -167,6 +224,7 @@ export function RoomPage({
           participants={room.participants}
           myParticipantId={myParticipantId}
           roomStatus={room.status}
+          stats={room.stats}
         />
       </main>
 

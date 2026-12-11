@@ -30,6 +30,9 @@ export function App() {
     resetRound,
     updateTask,
     toggleRole,
+    toggleAutoReveal,
+    toggleBots,
+    toggleKeepTask,
   } = useRoomConnection({ route, navigate, onToast: pushToast });
 
   const goHome = () => {
@@ -77,6 +80,9 @@ export function App() {
         onReset={resetRound}
         onUpdateTask={updateTask}
         onToggleRole={toggleRole}
+        onToggleAutoReveal={toggleAutoReveal}
+        onToggleBots={toggleBots}
+        onToggleKeepTask={toggleKeepTask}
       />
     );
   } else if (!profile) {

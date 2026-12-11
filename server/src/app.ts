@@ -1,7 +1,12 @@
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
-import express, { type Express } from 'express';
+import express, {
+  type Express,
+  type NextFunction,
+  type Request,
+  type Response,
+} from 'express';
 import cors from 'cors';
 import { Server } from 'socket.io';
 import {
@@ -165,6 +170,25 @@ export function createAppServer(options: AppServerOptions = {}): AppServerInstan
     }),
   );
 
+  // Guard against malformed percent-encoded URLs (e.g. /room/%E0%A4%A) before static/route handlers
+  app.use((req, res, next) => {
+    try {
+      decodeURIComponent(req.path);
+    } catch {
+      if (req.path.startsWith('/api/')) {
+        res.status(400).json({ error: 'Malformed URI' });
+        return;
+      }
+      if (req.method === 'GET') {
+        res.redirect(302, '/');
+        return;
+      }
+      res.status(400).end();
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '16kb' }));
 
   const httpServer = http.createServer(app);
@@ -260,6 +284,27 @@ export function createAppServer(options: AppServerOptions = {}): AppServerInstan
       res.sendFile(indexHtmlPath);
     });
   }
+
+  // Fallback error handler: never leak raw Express stack traces on URIError / bad JSON
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof URIError) {
+      if (req.path.startsWith('/api/')) {
+        res.status(400).json({ error: 'Malformed URI' });
+      } else if (req.method === 'GET') {
+        res.redirect(302, '/');
+      } else {
+        res.status(400).end();
+      }
+      return;
+    }
+
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({ error: 'Invalid JSON payload' });
+      return;
+    }
+
+    res.status(500).json({ error: 'Internal server error' });
+  });
 
   const close = async (): Promise<void> => {
     roomManager.destroy();

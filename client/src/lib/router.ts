@@ -9,9 +9,14 @@ const ROOM_PATH_REGEX = /^\/room\/([^/]+)\/?$/i;
 export function parseRoute(pathname: string): AppRoute {
   const match = pathname.match(ROOM_PATH_REGEX);
   if (match && match[1]) {
-    const normalizedCode = decodeURIComponent(match[1]).trim().toUpperCase();
-    if (normalizedCode.length > 0) {
-      return { page: 'room', roomCode: normalizedCode };
+    try {
+      const normalizedCode = decodeURIComponent(match[1]).trim().toUpperCase();
+      if (normalizedCode.length > 0) {
+        return { page: 'room', roomCode: normalizedCode };
+      }
+    } catch {
+      // Malformed percent-encoding in URL safely falls back to landing
+      return { page: 'landing' };
     }
   }
   return { page: 'landing' };
